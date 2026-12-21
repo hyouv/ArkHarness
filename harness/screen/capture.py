@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -62,7 +63,7 @@ class ScreenSession:
 
 
 def session(adb_path=ADB_PATH, address=ADB_ADDRESS, resource_path=OCR_RESOURCE, *,
-            controller=None, input_methods=MaaAdbInputMethodEnum.AdbShell, mumu=None,
+            controller=None, input_methods=MaaAdbInputMethodEnum.AdbShell, mumu=None, read_only=True,
             catalog=None, slots=None, squad_records=None, log_dir=SAMPLES / "_logs", save_draw=False, save_on_error=False):
     """Build a live or offline screen session with the caller's existing device and logging options."""
     configure_tasker(log_dir, save_draw=save_draw, save_on_error=save_on_error)
@@ -74,7 +75,12 @@ def session(adb_path=ADB_PATH, address=ADB_ADDRESS, resource_path=OCR_RESOURCE, 
         if slots is None:
             slots = load_slots()
         reader = Reader(catalog, slots, squad_records=squad_records)
-    if controller is None and _device.controller == "win32":
+    if controller is None and _device.controller == "macos":
+        if sys.platform != "darwin":
+            raise RuntimeError("macos 控制器需要 Apple Silicon Mac。")
+        from .device.macos import connect_window
+        controller = connect_window(read_only=read_only)
+    elif controller is None and _device.controller == "win32":
         from .device.win32 import connect_window
 
         if _device.win32_ipc:
