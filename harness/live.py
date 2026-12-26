@@ -44,7 +44,6 @@ from .runtime.rewards import LiveRewardMixin
 from .planning.rules import Rules
 from .core.track import Track
 from .core.wave import resolve_leader_names
-from .sidecar import TradeSimulator
 from .engine import SOLO, engine_for, squad
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,7 +123,6 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
             self.state.game = max((i for i, _ in self.game_checkpoints()), default=-1) + 1
         self._shop_open = False  # the expanded shop was verified and nothing since may have collapsed it
         prepare()
-        self.trade_simulator = TradeSimulator(paths.newsim_engine) if paths.newsim_engine else None
         names = self.backend.capabilities.squad_picks
         # The screen names the mode later. A wrong guess here only leaves one more mode in memory.
         saved_mode = self.resume_doc and self.resume_doc["state"].get("mode_id")
@@ -273,7 +271,7 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
         # Preserve the interrupted layout for reconciliation before the next decision.
         if isinstance(getattr(self, "backend", None), McpDecisionBackend):
             saved.pop("end_round", None)
-        for key in ("blocked_level_offer", "blocked_board_sales", "blocked_hand_sales", "bot_self", "layout_rng"):
+        for key in ("blocked_level_offer", "blocked_board_sales", "blocked_hand_sales", "bot_self", "layout_rng", "refresh_counters"):
             saved.pop(key, None)
         if pager := saved.pop("pending_pager", None):
             saved.setdefault("pending_equipment_reward", {**pager, "kind": "chess", "effect": "use_equip_spe_goods_first_bond"})
@@ -741,7 +739,6 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
         self.facts["screen"] = "preparation"
         self._prep_start = time.perf_counter()
         self.observed = s = self.read(entry=entry)
-        self.observe_trade(s)
         # Screen.PrepObservation also opens a collapsed shop after a sale.
         if entry == "Screen.ReadPreparation":
             self._shop_open = True
@@ -753,7 +750,8 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
         self.start_prep_timer(rnd, self._prep_start)
         self.state.check_prep_time("read")
         self.apply_round_promotions(rnd)
-        self.settle_purchase(s)
+        self.reconcile_trades(s)
+        self.reconcile_reward_entry(s)
         # A multiplayer timer can advance while a layout gesture is unresolved.
         # Never apply an old gesture to the next round. Rebuild the roster first.
         layout = [part for part in (self.state.layout_step, self.state.layout_before) if part]
@@ -776,7 +774,7 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
             layout=bool(self.state.layout_step or self.state.layout_before),
             mimic=bool(pending), mimicKnown=bool(pending.get("id")), mimicCurrent=pending.get("round") == rnd,
             untracked=self.state.holdings_round is None and not self._fresh_opening,
-            rewardDirty=(self.state.mode_id == "mode_single_20" and self.state.holdings_round == rnd
+            rewardDirty=(self.state.holdings_round == rnd
                          and not self.state.pending_equipment_reward
                          and bool({"hand", "board"}.intersection(self.state.dirty_areas))),
             rewardVisible=bool(shop.get("rewardOffer")), rewardPending=bool(shop.get("rewardPending")),
@@ -939,9 +937,9 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
 
     def command_band(self):
         from .screen.command import identify_commander
-        band = identify_commander(self.tasker)
+        band = identify_commander(self.tasker, navigate=True)
         if not band:
-            raise Stop("No commander portrait matched on the preparation HUD")
+            raise Stop("备战界面未识别到指挥官头像。请关闭遮挡头像的界面后重试，部分指挥官暂不支持识别")
         return band
 
     def owned(self, i):
@@ -1109,7 +1107,7 @@ class Live(LiveLedgerMixin, LiveEndTurnMixin, LiveOpeningMixin, LiveRewardMixin,
         self._games, self._completed = games, 0
         self.facts = dict(start=self.a.start, hasCheckpoint=self.resume_doc is not None,
                           loop=self.a.loop, multi=self.a.multi,
-                          confirm=self.mode == "confirm",
+                          confirm=self.mode == "confirm", auto=self.mode == "auto",
                           limit=False, previous=None, collected=False, fullScan=False,
                           afterBattle=False, blind=False, ownTurn=False)
         try:
@@ -1393,8 +1391,6 @@ def _run_session(device, a, live_type, launch, stop_event):
             print(f"STOP: {error}", file=sys.stderr)
             raise SystemExit(2) from error
     finally:
-        if live.trade_simulator is not None:
-            live.trade_simulator.close()
         live.events.close()
         live.backend.close()
         from maa.tasker import Tasker

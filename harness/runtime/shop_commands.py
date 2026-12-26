@@ -74,6 +74,16 @@ class ShopCommands:
 
     def io_sold(self):
         r = self._removal
+        if r.project:
+            from .transaction import project
+            funds = r.receipt["before"].get("funds")
+            self.observe_balance(funds)
+            if funds == self.model_state["self"].get("funds"):
+                action = dict(op="sell", area=r.loc["area"], uid=r.piece.uid,
+                              id=r.piece.id, price=r.receipt.get("price"))
+                if result := project(self.state, self.track, self.model_state, action):
+                    self.apply_transaction(result)
+                    return
         index = next(i for i, piece in enumerate(self.track._owned()) if piece is r.piece)
         # A hidden piece could refill the vacated slot before the sale gift.
         can_narrow = r.project and not self.state.dirty_areas and not any(self.track.temp[TEMP:])
@@ -84,8 +94,6 @@ class ShopCommands:
             raise Stop(f"Cannot record sale of UID {r.piece.uid}")
         slots = [i for i, item in enumerate(self.track.temp[:TEMP]) if item in returned]
         intact = bounded and len(slots) == len(returned)
-        if r.project:
-            self.observe_balance(r.receipt["before"].get("funds"))
         if ("sell", "SERVER_MOST_BOND", r.piece.id) in self.track.unpredicted:
             # A returned item can share the narrow read only if it survived
             # the sale, has a unique destination and did not fuse or overflow.
@@ -99,8 +107,6 @@ class ShopCommands:
                 self.mark_rack_slots(slots)
             else:
                 self.mark_holdings_dirty("temp")
-        if r.project:
-            self.facts["saleLocal"] = not r.equipped and self.project_sale(r.piece, r.loc["area"], r.receipt)
 
     def _submit_shop(self, send):
         action, state = self.action, self.model_state
@@ -120,7 +126,7 @@ class ShopCommands:
         if receipt.get("shopChanged") or not self._paid_shop or not self._paid_shop.purchased(receipt):
             self._paid_shop = None
             return
-        if (not local or self.facts["purchaseAnimation"] or self.state.dirty_areas
+        if (not local or self.facts["purchaseAnimation"] or self.state.dirty_areas or self.state.pending_purchase
                 or receipt.get("pendingConfirmation") or receipt["slot"] != slot):
             return
         own = self.observed["self"]
@@ -136,7 +142,9 @@ class ShopCommands:
         path = f"self.shop.slots[{slot}]"
         unread = {key for key in self.observed["unread"] if not key.startswith(path)}
         unread.update(unread_fields(slots[slot], path))
-        updated = dict(own, funds=before - price, shop=dict(own["shop"], slots=slots))
+        pending = self.state.projected_trade
+        balance = pending["funds"] if pending else before - price
+        updated = dict(own, funds=balance, shop=dict(own["shop"], slots=slots))
         self.observed = {**self.observed, "self": updated, "unread": sorted(unread)}
         self.reader.preparation_frame = (None, None)
         self.facts["purchaseLocal"] = True
@@ -192,7 +200,6 @@ class ShopCommands:
         if not loc:
             raise Stop("Empty sale source")
         piece = loc["piece"]
-        self.facts["saleLocal"] = False
         receipt = self.remove_visible("sell", piece.uid, self.state.round, self.model_state["match"]["stageId"],
                                       project=True)
         self.state.sold_bases.append(self.gd.base_id_of(piece.id))
@@ -244,15 +251,17 @@ class ShopCommands:
         offers[i] = {"id": sl["id"], "kind": sl["kind"]}
         purchase = {"round": rnd, "slot": i, "price": sl["price"], "funds": r["fundsBefore"], "merge": merge,
                     "state": {"self": {"shop": {"slots": offers}, "bonds": st["self"].get("bonds")}}}
+        if (r.get("submitted") and r.get("id") == sl["id"] and r.get("price") == sl["price"]
+                and r.get("slot") == i and r.get("fundsBefore") == st["self"].get("funds")):
+            from .transaction import project
+            result = project(self.state, self.track, st, dict(op="buy", slot=i, id=sl["id"], price=sl["price"]))
+            if result:
+                purchase["transaction"] = result
+                patch = result["patch"]
+                needs_observation = (needs_observation or result["status"] != "exact" or merge
+                                     or patch.get("freeRefreshes") != self.state.tactic_free_refreshes
+                                     or patch.get("fundsDelta") != -sl["price"])
         if needs_observation:
-            # Keep the input for engine projection only when the chosen
-            # operator can merge or trigger a free refresh on acquisition.
-            if sl["kind"] == "chess" and r.get("submitted") and (merge or any(
-                    (self.gd.garrison(gid) or {}).get("effectKey") == "SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT"
-                    for gid in (self.gd.chess(sl["id"]) or {}).get("garrisonIds") or ())):
-                purchase["state"] = st
-                purchase["receipt"] = {k: r.get(k) for k in (
-                    "slot", "round", "submitted", "pendingConfirmation", "id", "kind", "price", "fundsBefore")}
             if r.get("shopChanged"):
                 purchase["shopChanged"] = True
             self.state.pending_purchase = purchase
@@ -269,7 +278,7 @@ class ShopCommands:
             # balance on the next real input/observation, never the projected row.
             self.state.projected_trade = dict(
                 round=rnd, stage=st["match"].get("stageId"), funds=r["fundsBefore"] - sl["price"],
-                offers=0, areas=["temp" if sl["kind"] == "item" else "hand"])
+                areas=["temp" if sl["kind"] == "item" else "hand"])
         return r
 
     def _level(self, action, st):
@@ -293,8 +302,14 @@ class ShopCommands:
             self._paid_shop = None
             return receipt
         self.carry_balance(receipt)
+        counters = self.state.trade_counters
+        if counters and counters["round"] == self.state.round and "refreshes" in counters["stats"]:
+            counters["stats"]["refreshes"] += 1
         if receipt["before"]["funds"] is not None and receipt["before"]["funds"] == receipt["after"]["funds"]:
             self.state.tactic_free_refreshes = max(self.state.tactic_free_refreshes - 1, 0)
+            pending = self.state.projected_trade
+            if pending and "refreshBefore" in pending:
+                pending["refreshBefore"] = max(pending["refreshBefore"] - 1, 0)
         return receipt
 
     def _freeze(self, action, st, *, frozen=True):

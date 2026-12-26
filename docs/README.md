@@ -42,9 +42,10 @@ Windows 桌面程序需要 Node.js、Rust MSVC 和 WebView2。运行 `uv run too
 | MuMu | 安装目录、ADB 程序和实例地址。使用 MuMu 增强截图 |
 | ADB | 自动搜索本机设备。可在下拉框中选择，也可手动填写 adb.exe 和实例地址或序列号 |
 | ModAVD Extras | 自动搜索并填入 ModAVD 安装目录、adb.exe 和设备地址。手动选择安装目录时应包含 `extras/modavd_extras.dll`。截图和输入都使用 Extras，需要 MaaFramework 6.0 |
+| 安卓官方模拟器（AVD） | Google Android Emulator。自动搜索，也可手动填写 ADB 程序和设备序列号。用 AVDExtras 读取共享内存截图，用 MaaTouch 触控。模拟器须和 ArkHarness 在同一台电脑上 |
 | Win32（实验） | 选择正在运行的游戏窗口 |
 
-**Google Android Emulator** 在启动器中使用普通 ADB。要使用 AVD Extras 共享内存截图和 MaaTouch 触控，请在 `config.yaml` 中设置 `device.controller: avd`，然后从命令行启动。详见 [AVD 配置](macos/README.md#android-emulator)。
+从命令行使用 AVD 时，在 `config.yaml` 中设置 `device.controller: avd`。详见 [AVD 配置](macos/README.md#android-emulator)。
 
 开发时可用 **Win32 IPC** 让普通权限的启动器和调试脚本复用管理员端。只打开一个游戏窗口，在项目根目录的管理员 PowerShell 运行 `.\.venv\Scripts\python.exe -m tools.win32_provider`，按下表追加参数。启动器选择 Win32 并勾选「IPC（开发）」。脚本设置 `device.controller: win32` 和 `device.win32_ipc: true`。每次只连接一个客户端，调试结束用 Ctrl+C 关闭管理员端。
 
@@ -159,6 +160,8 @@ Windows 桌面程序需要 Node.js、Rust MSVC 和 WebView2。运行 `uv run too
 
 「保留盟约」只影响简报分组。
 
+指定的指挥官不会被替换。账号没有解锁时脚本停止，提示解锁条件和可改选的指挥官，已开始的对局需手动处理。选择「自动」时，AlphaArk 多指挥官模型先找复奏，找不到再改用其他支持的指挥官。`live.mode: confirm` 只找复奏，开启 `live.overrides` 时除外。
+
 适配器在 `harness/adapters/profiles.py` 声明指挥官 ID 到有序盟约 ID 的映射。启动器据此生成选项，运行时在 `Capabilities.describe()` 的 `opening.commanders` 中公布映射，并在单人开局校验指定组合。
 
 ### 自选编队
@@ -173,13 +176,7 @@ Windows 桌面程序需要 Node.js、Rust MSVC 和 WebView2。运行 `uv run too
 
 ### 持仓推演与商店识别
 
-运行时用规则引擎的持仓账本维护干员、朝向、手牌和装备。普通地图连续进入下一回合时，沿用没有变化的区域。准备画面的已有截图用于发现冲突，模糊预测不会覆盖已知身份。可以确定落点和身份的固定奖励直接记账。已提交的物资选配在落点唯一、占用相符且没有合成时直接入账。部署数相符且能看到相邻干员时，伸入上一格的无名轮廓不会单独触发棋盘重读。手牌中唯一一份已升阶干员不会因同名普通卡预测而降阶，位置冲突优先复核涉及的槽位。断线重连和中途恢复会重新校准。决策日志中的 `carriedAreas` 记录跨回合沿用的区域，`projectedGrant` 记录推演的固定奖励，`reads` 记录仍需校准的区域和原因。
-
-单一装备池的回合赠装可复用下方的原图索引。按空槽顺序在池内匹配图标，先在账本副本上推演整批入库和已穿戴装备的合成，再核对装备栏占用和金色光效。全部相符后才入账，日志的 `projectedPool` 记录抽取和合成后的 ID。缺失索引、候选不唯一、装备架内合成或画面与推演冲突时，按可确定的范围校准。
-
-卖出干员触发随机赠卡时，先按空位顺序确认新手牌。若装备原样返还，只核对返还槽。若新卡额外赠送一件池内装备，按图标和账本推演合成，金色光效有疑问时单查该槽的详情。首领地图只对手牌卖出启用这条路径。部署人数冲突、有升阶风险、赠装无法确定或中途恢复时，仍扩大读取范围。
-
-棋盘相邻格重叠且上方占用缺少身份时，改用界面剩余位置数。棋盘复核成功后，按这次复核更新部署数，避免旧读数触发重复校准。交易比较允许模拟器为未变动且朝向未知的干员填入默认向右，账本继续保留未知朝向。
+程序会在准备阶段复用已知的手牌、棋盘和装备信息。遇到随机奖励、识别冲突或中途恢复时，会重新读取相关区域。可在决策日志的 `reads` 字段查看校准范围和原因。
 
 普通商店先复用仍与当前卡面一致的商品。若本地有 Stronghold-Protocol 的资源目录，运行以下命令为移动端建立可选的干员立绘和装备图标索引。目录应包含 `char/portrait/` 和 `item/`。
 
